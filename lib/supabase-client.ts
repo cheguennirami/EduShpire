@@ -1,12 +1,13 @@
-import { createClient, type SupabaseClient } from "@supabase/supabase-js";
+import { createBrowserClient as createSsrBrowser } from "@supabase/ssr";
+import type { SupabaseClient } from "@supabase/supabase-js";
 
 const url = process.env.NEXT_PUBLIC_SUPABASE_URL!;
 const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 
 /**
- * Browser client (anon key). Used for client-side UI interactivity,
- * Realtime subscriptions, and fetching server-signed URLs.
- * RLS is enforced by Supabase using the logged-in user's JWT.
+ * Browser client (anon key) using @supabase/ssr so the session is persisted in
+ * cookies and is readable by Server Components / Route Handlers (RLS enforced
+ * via the verified JWT). This is what makes post-login redirects work.
  *
  * Lazily instantiated via a Proxy so importing this module at build time
  * (when env vars may be absent) does not throw.
@@ -14,9 +15,7 @@ const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!;
 let _browser: SupabaseClient | null = null;
 const getBrowser = (): SupabaseClient => {
   if (!_browser) {
-    _browser = createClient(url, anonKey, {
-      auth: { persistSession: true, autoRefreshToken: true },
-    });
+    _browser = createSsrBrowser(url, anonKey);
   }
   return _browser;
 };

@@ -3,10 +3,12 @@
 import { useState } from "react";
 import { useI18n } from "@/lib/i18n";
 import { Card, Input, Select, Button } from "@/components/ui";
+import { useToast } from "@/components/ui/Toast";
 import { ROLES } from "@/lib/types";
 
 export default function CreateUserForm() {
   const { t } = useI18n();
+  const toast = useToast();
   const [form, setForm] = useState({
     email: "",
     password: "",
@@ -23,19 +25,27 @@ export default function CreateUserForm() {
     setErr(null);
     setMsg(null);
     setLoading(true);
-    const res = await fetch("/api/auth/register", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(form),
-    });
-    setLoading(false);
-    if (!res.ok) {
-      const j = await res.json();
-      setErr(j.error ?? "error");
-      return;
+    try {
+      const res = await fetch("/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(form),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setErr(data.error ?? "error");
+        toast.error("Échec", data.error ?? "Une erreur est survenue");
+        return;
+      }
+      toast.success("Compte créé", form.email);
+      setMsg("created");
+      setForm({ email: "", password: "", full_name: "", phone: "", role: "etudiant" });
+    } catch {
+      setErr("network");
+      toast.error("Erreur réseau", "Impossible de contacter le serveur");
+    } finally {
+      setLoading(false);
     }
-    setMsg("created");
-    setForm({ email: "", password: "", full_name: "", phone: "", role: "etudiant" });
   }
 
   return (

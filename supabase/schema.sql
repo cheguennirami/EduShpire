@@ -2,49 +2,21 @@
 -- EduSphere — Multi-Tenant SaaS for Private Tutoring Centers
 -- STEP 1: Database Schema + Row Level Security (Supabase / PostgreSQL)
 -- Apply via Supabase SQL Editor (service_role / postgres).
+-- IDEMPOTENT: safe to re-run (if not exists / drop if exists).
+-- Order: extensions -> tables -> indexes -> functions -> RLS -> policies
+--        -> audit triggers -> storage.
 -- ============================================================================
 
 -- ---------------------------------------------------------------------------
--- 0. EXTENSIONS & HELPER FUNCTIONS
+-- 0. EXTENSIONS
 -- ---------------------------------------------------------------------------
 create extension if not exists "uuid-ossp";
 create extension if not exists "pgcrypto";
 
--- Reusable helpers to extract tenant_id / role from the verified JWT app_metadata.
--- app_metadata is server-side only (set via service_role), never user_metadata.
-create or replace function auth_tenant_id() returns uuid
-  language sql stable as $$
-  select (nullif(current_setting('request.jwt.claims', true), '')::json -> 'app_metadata' ->> 'tenant_id')::uuid
-$$;
-
-create or replace function auth_role() returns text
-  language sql stable as $$
-  select nullif(current_setting('request.jwt.claims', true), '')::json -> 'app_metadata' ->> 'role'
-$$;
-
--- Returns true if a student is enrolled in at least one course taught by `prof_id`.
-create or replace function is_student_of_prof(p_student uuid, p_prof uuid) returns boolean
-  language sql stable as $$
-  select exists (
-    select 1 from enrollments e
-    join courses c on c.id = e.course_id
-    where e.student_id = p_student and c.professor_id = p_prof
-  )
-$$;
-
--- Returns true if a parent manages (validated link) the given student.
-create or replace function is_parent_of(p_parent uuid, p_student uuid) returns boolean
-  language sql stable as $$
-  select exists (
-    select 1 from parent_student_links l
-    where l.parent_id = p_parent and l.student_id = p_student and l.validated_by is not null
-  )
-$$;
-
 -- ---------------------------------------------------------------------------
 -- 1. TENANTS
 -- ---------------------------------------------------------------------------
-create table tenants (
+create table if not exists tenants (
   id uuid primary key default gen_random_uuid(),
   name text not null,
   created_at timestamptz default now()
@@ -53,7 +25,7 @@ create table tenants (
 -- ---------------------------------------------------------------------------
 -- 2. PROFILES (extends auth.users)
 -- ---------------------------------------------------------------------------
-create table profiles (
+create table if not exists profiles (
   id uuid primary key references auth.users(id) on delete cascade,
   tenant_id uuid not null references tenants(id) on delete cascade,
   role text not null check (role in ('admin','professeur','parent','etudiant')),
@@ -65,7 +37,7 @@ create table profiles (
 -- ---------------------------------------------------------------------------
 -- 3. PARENT-STUDENT LINKS (admin validation required)
 -- ---------------------------------------------------------------------------
-create table parent_student_links (
+create table if not exists parent_student_links (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   parent_id uuid not null references profiles(id) on delete cascade,
@@ -78,7 +50,7 @@ create table parent_student_links (
 -- ---------------------------------------------------------------------------
 -- 4. COURSES
 -- ---------------------------------------------------------------------------
-create table courses (
+create table if not exists courses (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   professor_id uuid not null references profiles(id) on delete cascade,
@@ -89,7 +61,7 @@ create table courses (
 -- ---------------------------------------------------------------------------
 -- 5. ENROLLMENTS
 -- ---------------------------------------------------------------------------
-create table enrollments (
+create table if not exists enrollments (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   course_id uuid not null references courses(id) on delete cascade,
@@ -100,7 +72,7 @@ create table enrollments (
 -- ---------------------------------------------------------------------------
 -- 6. SESSIONS (schedules)
 -- ---------------------------------------------------------------------------
-create table sessions (
+create table if not exists sessions (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   course_id uuid not null references courses(id) on delete cascade,
@@ -112,7 +84,7 @@ create table sessions (
 -- ---------------------------------------------------------------------------
 -- 7. ATTENDANCE
 -- ---------------------------------------------------------------------------
-create table attendance (
+create table if not exists attendance (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   session_id uuid not null references sessions(id) on delete cascade,
@@ -125,7 +97,7 @@ create table attendance (
 -- ---------------------------------------------------------------------------
 -- 8. PROGRESS ENTRIES (replaces classic report cards)
 -- ---------------------------------------------------------------------------
-create table progress_entries (
+create table if not exists progress_entries (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   student_id uuid not null references profiles(id) on delete cascade,
@@ -141,7 +113,7 @@ create table progress_entries (
 -- ---------------------------------------------------------------------------
 -- 9. CASH PAYMENTS TRACKER
 -- ---------------------------------------------------------------------------
-create table payments (
+create table if not exists payments (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   student_id uuid not null references profiles(id) on delete cascade,
@@ -156,7 +128,7 @@ create table payments (
 -- ---------------------------------------------------------------------------
 -- 10. DOCUMENTS
 -- ---------------------------------------------------------------------------
-create table documents (
+create table if not exists documents (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   course_id uuid references courses(id) on delete cascade,
@@ -170,7 +142,7 @@ create table documents (
 -- ---------------------------------------------------------------------------
 -- 11. MESSAGES (siloed within tenant)
 -- ---------------------------------------------------------------------------
-create table messages (
+create table if not exists messages (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   sender_id uuid not null references profiles(id),
@@ -182,7 +154,7 @@ create table messages (
 -- ---------------------------------------------------------------------------
 -- 12. AUDIT LOGS
 -- ---------------------------------------------------------------------------
-create table audit_logs (
+create table if not exists audit_logs (
   id uuid primary key default gen_random_uuid(),
   tenant_id uuid not null references tenants(id) on delete cascade,
   actor_id uuid references profiles(id),
@@ -194,25 +166,55 @@ create table audit_logs (
 );
 
 -- ---------------------------------------------------------------------------
--- INDEXES (performance on free tier)
+-- INDEXES
 -- ---------------------------------------------------------------------------
-create index idx_profiles_tenant on profiles(tenant_id);
-create index idx_profiles_role on profiles(tenant_id, role);
-create index idx_psl_parent on parent_student_links(parent_id);
-create index idx_psl_student on parent_student_links(student_id);
-create index idx_courses_prof on courses(tenant_id, professor_id);
-create index idx_enroll_course on enrollments(course_id);
-create index idx_enroll_student on enrollments(student_id);
-create index idx_sessions_course on sessions(course_id);
-create index idx_attendance_session on attendance(session_id);
-create index idx_attendance_student on attendance(student_id);
-create index idx_progress_student on progress_entries(student_id);
-create index idx_progress_course on progress_entries(course_id);
-create index idx_payments_student on payments(student_id);
-create index idx_docs_course on documents(course_id);
-create index idx_messages_sender on messages(sender_id);
-create index idx_messages_recipient on messages(recipient_id);
-create index idx_audit_tenant on audit_logs(tenant_id);
+create index if not exists idx_profiles_tenant on profiles(tenant_id);
+create index if not exists idx_profiles_role on profiles(tenant_id, role);
+create index if not exists idx_psl_parent on parent_student_links(parent_id);
+create index if not exists idx_psl_student on parent_student_links(student_id);
+create index if not exists idx_courses_prof on courses(tenant_id, professor_id);
+create index if not exists idx_enroll_course on enrollments(course_id);
+create index if not exists idx_enroll_student on enrollments(student_id);
+create index if not exists idx_sessions_course on sessions(course_id);
+create index if not exists idx_attendance_session on attendance(session_id);
+create index if not exists idx_attendance_student on attendance(student_id);
+create index if not exists idx_progress_student on progress_entries(student_id);
+create index if not exists idx_progress_course on progress_entries(course_id);
+create index if not exists idx_payments_student on payments(student_id);
+create index if not exists idx_docs_course on documents(course_id);
+create index if not exists idx_messages_sender on messages(sender_id);
+create index if not exists idx_messages_recipient on messages(recipient_id);
+create index if not exists idx_audit_tenant on audit_logs(tenant_id);
+
+-- ---------------------------------------------------------------------------
+-- HELPER FUNCTIONS (tables now exist)
+-- ---------------------------------------------------------------------------
+create or replace function auth_tenant_id() returns uuid
+  language sql stable as $$
+  select (nullif(current_setting('request.jwt.claims', true), '')::json -> 'app_metadata' ->> 'tenant_id')::uuid
+$$;
+
+create or replace function auth_role() returns text
+  language sql stable as $$
+  select nullif(current_setting('request.jwt.claims', true), '')::json -> 'app_metadata' ->> 'role'
+$$;
+
+create or replace function is_student_of_prof(p_student uuid, p_prof uuid) returns boolean
+  language sql stable as $$
+  select exists (
+    select 1 from enrollments e
+    join courses c on c.id = e.course_id
+    where e.student_id = p_student and c.professor_id = p_prof
+  )
+$$;
+
+create or replace function is_parent_of(p_parent uuid, p_student uuid) returns boolean
+  language sql stable as $$
+  select exists (
+    select 1 from parent_student_links l
+    where l.parent_id = p_parent and l.student_id = p_student and l.validated_by is not null
+  )
+$$;
 
 -- ---------------------------------------------------------------------------
 -- ENABLE RLS ON ALL TABLES
@@ -230,22 +232,69 @@ alter table documents enable row level security;
 alter table messages enable row level security;
 alter table audit_logs enable row level security;
 
+-- ---------------------------------------------------------------------------
+-- DROP EXISTING POLICIES (idempotent re-run)
+-- ---------------------------------------------------------------------------
+drop policy if exists tenants_admin_all on tenants;
+drop policy if exists profiles_admin_all on profiles;
+drop policy if exists profiles_prof_read_assigned on profiles;
+drop policy if exists profiles_parent_read on profiles;
+drop policy if exists profiles_student_read_self on profiles;
+drop policy if exists psl_admin_all on parent_student_links;
+drop policy if exists psl_parent_read on parent_student_links;
+drop policy if exists courses_admin_all on courses;
+drop policy if exists courses_prof_own on courses;
+drop policy if exists courses_parent_read on courses;
+drop policy if exists courses_student_read on courses;
+drop policy if exists enroll_admin_all on enrollments;
+drop policy if exists enroll_prof_read on enrollments;
+drop policy if exists enroll_parent_read on enrollments;
+drop policy if exists enroll_student_read on enrollments;
+drop policy if exists sessions_admin_all on sessions;
+drop policy if exists sessions_prof_own on sessions;
+drop policy if exists sessions_parent_read on sessions;
+drop policy if exists sessions_student_read on sessions;
+drop policy if exists att_admin_read on attendance;
+drop policy if exists att_prof_own on attendance;
+drop policy if exists att_parent_read on attendance;
+drop policy if exists att_student_read on attendance;
+drop policy if exists progress_tenant_isolation on progress_entries;
+drop policy if exists progress_admin_read on progress_entries;
+drop policy if exists progress_student_own on progress_entries;
+drop policy if exists progress_parent_linked on progress_entries;
+drop policy if exists progress_prof_assigned on progress_entries;
+drop policy if exists pay_admin_all on payments;
+drop policy if exists pay_prof_read on payments;
+drop policy if exists pay_prof_mark on payments;
+drop policy if exists pay_parent_read on payments;
+drop policy if exists docs_tenant_isolation on documents;
+drop policy if exists docs_admin_read on documents;
+drop policy if exists docs_prof_own on documents;
+drop policy if exists docs_parent_read on documents;
+drop policy if exists docs_student_read on documents;
+drop policy if exists docs_student_upload on documents;
+drop policy if exists msg_admin_read on messages;
+drop policy if exists msg_tenant_isolation on messages;
+drop policy if exists msg_prof_read on messages;
+drop policy if exists msg_prof_insert on messages;
+drop policy if exists msg_parent_read on messages;
+drop policy if exists msg_parent_insert on messages;
+drop policy if exists msg_student_read on messages;
+drop policy if exists msg_student_insert on messages;
+drop policy if exists audit_admin_read on audit_logs;
+drop policy if exists audit_insert on audit_logs;
+drop policy if exists storage_tenant_iso on storage.objects;
+
 -- ===========================================================================
 -- RLS POLICIES
 -- ===========================================================================
 
--- ---------------------------------------------------------------------------
--- TENANTS: admin manages own tenant record only
--- ---------------------------------------------------------------------------
+-- TENANTS
 create policy tenants_admin_all on tenants
   for all using (auth_role() = 'admin' and id = auth_tenant_id())
   with check (auth_role() = 'admin' and id = auth_tenant_id());
 
--- ---------------------------------------------------------------------------
 -- PROFILES
---   Admin: Full CRUD (tenant) | Professor: Read assigned students
---   Parent: Read self + linked children | Student: Read self
--- ---------------------------------------------------------------------------
 create policy profiles_admin_all on profiles
   for all using (auth_role() = 'admin' and tenant_id = auth_tenant_id())
   with check (auth_role() = 'admin' and tenant_id = auth_tenant_id());
@@ -266,10 +315,7 @@ create policy profiles_parent_read on profiles
 create policy profiles_student_read_self on profiles
   for select using (auth_role() = 'etudiant' and id = auth.uid() and tenant_id = auth_tenant_id());
 
--- ---------------------------------------------------------------------------
 -- PARENT-STUDENT LINKS
---   Admin: Create / Validate | Parent: Read linked children | Student: none
--- ---------------------------------------------------------------------------
 create policy psl_admin_all on parent_student_links
   for all using (auth_role() = 'admin' and tenant_id = auth_tenant_id())
   with check (auth_role() = 'admin' and tenant_id = auth_tenant_id());
@@ -277,11 +323,7 @@ create policy psl_admin_all on parent_student_links
 create policy psl_parent_read on parent_student_links
   for select using (auth_role() = 'parent' and parent_id = auth.uid() and tenant_id = auth_tenant_id());
 
--- ---------------------------------------------------------------------------
 -- COURSES
---   Admin: Full CRUD | Professor: CRUD own | Parent: Read children's courses
---   Student: Read enrolled courses
--- ---------------------------------------------------------------------------
 create policy courses_admin_all on courses
   for all using (auth_role() = 'admin' and tenant_id = auth_tenant_id())
   with check (auth_role() = 'admin' and tenant_id = auth_tenant_id());
@@ -306,11 +348,7 @@ create policy courses_student_read on courses
     and exists (select 1 from enrollments e where e.course_id = courses.id and e.student_id = auth.uid())
   );
 
--- ---------------------------------------------------------------------------
 -- ENROLLMENTS
---   Admin: Full CRUD | Professor: Read own courses | Parent: Read linked children
---   Student: Read own
--- ---------------------------------------------------------------------------
 create policy enroll_admin_all on enrollments
   for all using (auth_role() = 'admin' and tenant_id = auth_tenant_id())
   with check (auth_role() = 'admin' and tenant_id = auth_tenant_id());
@@ -330,11 +368,7 @@ create policy enroll_parent_read on enrollments
 create policy enroll_student_read on enrollments
   for select using (auth_role() = 'etudiant' and student_id = auth.uid() and tenant_id = auth_tenant_id());
 
--- ---------------------------------------------------------------------------
 -- SESSIONS
---   Admin: Full CRUD | Professor: CRUD own courses | Parent: Read linked children
---   Student: Read own schedule
--- ---------------------------------------------------------------------------
 create policy sessions_admin_all on sessions
   for all using (auth_role() = 'admin' and tenant_id = auth_tenant_id())
   with check (auth_role() = 'admin' and tenant_id = auth_tenant_id());
@@ -365,11 +399,7 @@ create policy sessions_student_read on sessions
     and exists (select 1 from enrollments e where e.course_id = sessions.course_id and e.student_id = auth.uid())
   );
 
--- ---------------------------------------------------------------------------
 -- ATTENDANCE
---   Admin: Global Read | Professor: CRUD own courses | Parent: Read linked children
---   Student: Read own attendance
--- ---------------------------------------------------------------------------
 create policy att_admin_read on attendance
   for select using (auth_role() = 'admin' and tenant_id = auth_tenant_id());
 
@@ -397,11 +427,7 @@ create policy att_parent_read on attendance
 create policy att_student_read on attendance
   for select using (auth_role() = 'etudiant' and student_id = auth.uid() and tenant_id = auth_tenant_id());
 
--- ---------------------------------------------------------------------------
 -- PROGRESS ENTRIES
---   Admin: Global Read | Professor: CRUD assigned students
---   Parent: Read linked children | Student: Read own
--- ---------------------------------------------------------------------------
 create policy progress_tenant_isolation on progress_entries
   for all using (tenant_id = auth_tenant_id());
 
@@ -427,11 +453,7 @@ create policy progress_prof_assigned on progress_entries
     and exists (select 1 from courses c where c.id = progress_entries.course_id and c.professor_id = auth.uid())
   );
 
--- ---------------------------------------------------------------------------
 -- PAYMENTS
---   Admin: Full CRUD | Professor: Read + Mark reçu (own kids)
---   Parent: Read linked children | Student: none
--- ---------------------------------------------------------------------------
 create policy pay_admin_all on payments
   for all using (auth_role() = 'admin' and tenant_id = auth_tenant_id())
   with check (auth_role() = 'admin' and tenant_id = auth_tenant_id());
@@ -455,11 +477,7 @@ create policy pay_prof_mark on payments
 create policy pay_parent_read on payments
   for select using (auth_role() = 'parent' and tenant_id = auth_tenant_id() and is_parent_of(auth.uid(), student_id));
 
--- ---------------------------------------------------------------------------
 -- DOCUMENTS
---   Admin: Global Read | Professor: CRUD own courses | Parent: Read linked children
---   Student: Read + Upload submissions
--- ---------------------------------------------------------------------------
 create policy docs_tenant_isolation on documents
   for all using (tenant_id = auth_tenant_id());
 
@@ -501,23 +519,16 @@ create policy docs_student_read on documents
 create policy docs_student_upload on documents
   for insert with check (auth_role() = 'etudiant' and uploaded_by = auth.uid() and tenant_id = auth_tenant_id());
 
--- ---------------------------------------------------------------------------
--- MESSAGES (siloed within tenant)
---   Admin: Global Mod Read
---   Professor: Active students / parents of those students
---   Parent: Teachers of children | Student: Teachers of active courses
--- ---------------------------------------------------------------------------
+-- MESSAGES
 create policy msg_admin_read on messages
   for select using (auth_role() = 'admin' and tenant_id = auth_tenant_id());
 
 create policy msg_tenant_isolation on messages
   for all using (tenant_id = auth_tenant_id());
 
--- Professor: read own threads
 create policy msg_prof_read on messages
   for select using (auth_role() = 'professeur' and tenant_id = auth_tenant_id() and (sender_id = auth.uid() or recipient_id = auth.uid()));
 
--- Professor: send to enrolled students or their parents
 create policy msg_prof_insert on messages
   for insert with check (
     auth_role() = 'professeur' and tenant_id = auth_tenant_id() and sender_id = auth.uid()
@@ -533,11 +544,9 @@ create policy msg_prof_insert on messages
     )
   );
 
--- Parent: read own threads
 create policy msg_parent_read on messages
   for select using (auth_role() = 'parent' and tenant_id = auth_tenant_id() and (sender_id = auth.uid() or recipient_id = auth.uid()));
 
--- Parent: send to professors teaching validated children's courses
 create policy msg_parent_insert on messages
   for insert with check (
     auth_role() = 'parent' and tenant_id = auth_tenant_id() and sender_id = auth.uid()
@@ -550,11 +559,9 @@ create policy msg_parent_insert on messages
     )
   );
 
--- Student: read own threads
 create policy msg_student_read on messages
   for select using (auth_role() = 'etudiant' and tenant_id = auth_tenant_id() and (sender_id = auth.uid() or recipient_id = auth.uid()));
 
--- Student: send to professors of active (enrolled) courses
 create policy msg_student_insert on messages
   for insert with check (
     auth_role() = 'etudiant' and tenant_id = auth_tenant_id() and sender_id = auth.uid()
@@ -565,18 +572,18 @@ create policy msg_student_insert on messages
     )
   );
 
--- ---------------------------------------------------------------------------
--- AUDIT LOGS: Admin Read-Only
--- ---------------------------------------------------------------------------
+-- AUDIT LOGS: Admin Read-Only, but writes allowed (the DB trigger logs mutations)
 create policy audit_admin_read on audit_logs
   for select using (auth_role() = 'admin' and tenant_id = auth_tenant_id());
 
+create policy audit_insert on audit_logs
+  for insert with check (tenant_id = auth_tenant_id());
+
 -- ===========================================================================
 -- AUDIT TRIGGERS (DB-level interception -> audit_logs)
--- Captures mutations with actor (from JWT) and target context.
 -- ===========================================================================
 create or replace function trg_audit() returns trigger
-  language plpgsql as $$
+  language plpgsql security definer as $$
 declare
   v_actor uuid := auth.uid();
   v_tenant uuid := auth_tenant_id();
@@ -589,7 +596,6 @@ begin
   end if;
 
   if v_tenant is null then
-    -- service_role / backend writes: tenant from the row itself
     if tg_op = 'DELETE' then v_tenant := coalesce(old.tenant_id, v_tenant);
     else v_tenant := coalesce(new.tenant_id, v_tenant);
     end if;
@@ -611,6 +617,17 @@ begin
   return coalesce(new, old);
 end;
 $$;
+
+drop trigger if exists audit_profiles on profiles;
+drop trigger if exists audit_psl on parent_student_links;
+drop trigger if exists audit_courses on courses;
+drop trigger if exists audit_enroll on enrollments;
+drop trigger if exists audit_sessions on sessions;
+drop trigger if exists audit_attendance on attendance;
+drop trigger if exists audit_progress on progress_entries;
+drop trigger if exists audit_payments on payments;
+drop trigger if exists audit_documents on documents;
+drop trigger if exists audit_messages on messages;
 
 create trigger audit_profiles after insert or update or delete on profiles
   for each row execute function trg_audit();

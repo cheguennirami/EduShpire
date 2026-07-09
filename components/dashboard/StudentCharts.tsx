@@ -6,13 +6,17 @@ import {
   Bar,
   LineChart,
   Line,
+  AreaChart,
+  Area,
   XAxis,
   YAxis,
   Tooltip,
   CartesianGrid,
+  RadialBarChart,
+  RadialBar,
+  Cell,
   PieChart,
   Pie,
-  Cell,
 } from "recharts";
 import { Card } from "@/components/ui";
 import { useI18n } from "@/lib/i18n";
@@ -27,7 +31,21 @@ type ProgressRow = {
   created_at: string;
 };
 
-const COLORS = ["#1b4ef5", "#316dff", "#5896ff", "#8ebcff", "#bcd6ff"];
+const COLORS = ["#1746f5", "#588dff", "#8eb6ff", "#a855f7", "#22d3ee"];
+
+function ChartTooltip({ active, payload, label }: any) {
+  if (!active || !payload?.length) return null;
+  return (
+    <div className="rounded-xl border border-ink-100 bg-white/95 px-3 py-2 text-xs shadow-card backdrop-blur">
+      <p className="font-semibold text-ink-900">{label}</p>
+      {payload.map((p: any, i: number) => (
+        <p key={i} className="text-ink-500">
+          {p.name}: <span className="font-semibold text-ink-800">{p.value}</span>
+        </p>
+      ))}
+    </div>
+  );
+}
 
 export default function StudentCharts({
   progress,
@@ -40,7 +58,6 @@ export default function StudentCharts({
 }) {
   const { t } = useI18n();
 
-  // Trend: chronological scores (notes only)
   const trend = progress
     .filter((p) => p.entry_type === "note" && p.score != null && p.max_score)
     .map((p) => ({
@@ -52,71 +69,103 @@ export default function StudentCharts({
   const completed = homework.filter(
     (h) => h.score != null && h.max_score && h.score >= h.max_score * 0.5
   ).length;
+  const homeworkPct = homework.length
+    ? Math.round((completed / homework.length) * 100)
+    : 0;
 
-  const pie = [
-    { name: t("attendanceRate"), value: Math.round(attendanceRate) },
-    { name: "—", value: Math.round(100 - attendanceRate) },
-  ];
+  const radial = [{ name: t("attendanceRate"), value: Math.round(attendanceRate), fill: "#1746f5" }];
 
   return (
     <div className="grid gap-4 md:grid-cols-2">
-      <Card>
-        <h3 className="mb-2 font-semibold">{t("attendanceRate")}</h3>
-        <ResponsiveContainer width="100%" height={200}>
-          <PieChart>
-            <Pie
-              data={pie}
-              dataKey="value"
-              nameKey="name"
-              innerRadius={50}
-              outerRadius={80}
+      <Card className="relative overflow-hidden">
+        <h3 className="mb-2 font-semibold text-ink-900">{t("attendanceRate")}</h3>
+        <div className="flex items-center gap-4">
+          <ResponsiveContainer width="50%" height={170}>
+            <RadialBarChart
+              innerRadius="70%"
+              outerRadius="100%"
+              data={radial}
+              startAngle={90}
+              endAngle={90 - (Math.round(attendanceRate) / 100) * 360}
             >
-              {pie.map((_, i) => (
-                <Cell key={i} fill={COLORS[i]} />
-              ))}
-            </Pie>
-            <Tooltip />
-          </PieChart>
-        </ResponsiveContainer>
-        <p className="mt-1 text-center text-2xl font-bold text-brand-700">
-          {Math.round(attendanceRate)}%
-        </p>
+              <RadialBar background dataKey="value" cornerRadius={20} />
+            </RadialBarChart>
+          </ResponsiveContainer>
+          <div className="text-4xl font-extrabold text-brand-600">
+            {Math.round(attendanceRate)}%
+          </div>
+        </div>
       </Card>
 
       <Card>
-        <h3 className="mb-2 font-semibold">{t("averageScore")} / {t("subject")}</h3>
-        <ResponsiveContainer width="100%" height={200}>
+        <h3 className="mb-2 font-semibold text-ink-900">
+          {t("averageScore")} / {t("subject")}
+        </h3>
+        <ResponsiveContainer width="100%" height={190}>
           <BarChart data={subjectAverages}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="subject" tick={{ fontSize: 11 }} />
-            <YAxis domain={[0, 100]} />
-            <Tooltip />
-            <Bar dataKey="average" fill="#1b4ef5" radius={[4, 4, 0, 0]} />
+            <defs>
+              <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#588dff" />
+                <stop offset="100%" stopColor="#1746f5" />
+              </linearGradient>
+            </defs>
+            <CartesianGrid strokeDasharray="3 3" stroke="#eceef2" vertical={false} />
+            <XAxis dataKey="subject" tick={{ fontSize: 11, fill: "#63718c" }} axisLine={false} tickLine={false} />
+            <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: "#63718c" }} axisLine={false} tickLine={false} />
+            <Tooltip content={<ChartTooltip />} cursor={{ fill: "#f6f7f9" }} />
+            <Bar dataKey="average" fill="url(#bar)" radius={[8, 8, 0, 0]} />
           </BarChart>
         </ResponsiveContainer>
       </Card>
 
       <Card>
-        <h3 className="mb-2 font-semibold">{t("progress")} (trend)</h3>
-        <ResponsiveContainer width="100%" height={200}>
-          <LineChart data={trend}>
-            <CartesianGrid strokeDasharray="3 3" />
-            <XAxis dataKey="date" tick={{ fontSize: 10 }} />
-            <YAxis domain={[0, 100]} />
-            <Tooltip />
-            <Line type="monotone" dataKey="pct" stroke="#1b4ef5" />
-          </LineChart>
+        <h3 className="mb-2 font-semibold text-ink-900">{t("progress")} (trend)</h3>
+        <ResponsiveContainer width="100%" height={190}>
+          <AreaChart data={trend}>
+            <defs>
+              <linearGradient id="area" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#1746f5" stopOpacity={0.35} />
+                <stop offset="100%" stopColor="#1746f5" stopOpacity={0} />
+              </linearGradient>
+            </defs>
+            <CartesianGrid strokeDasharray="3 3" stroke="#eceef2" vertical={false} />
+            <XAxis dataKey="date" tick={{ fontSize: 10, fill: "#63718c" }} axisLine={false} tickLine={false} />
+            <YAxis domain={[0, 100]} tick={{ fontSize: 11, fill: "#63718c" }} axisLine={false} tickLine={false} />
+            <Tooltip content={<ChartTooltip />} />
+            <Area type="monotone" dataKey="pct" stroke="#1746f5" strokeWidth={2.5} fill="url(#area)" />
+          </AreaChart>
         </ResponsiveContainer>
       </Card>
 
-      <Card>
-        <h3 className="mb-2 font-semibold">{t("homework")}</h3>
-        <p className="text-5xl font-bold text-brand-700">
-          {homework.length ? Math.round((completed / homework.length) * 100) : 0}%
-        </p>
-        <p className="mt-1 text-sm text-slate-500">
-          {completed}/{homework.length} {t("homework")}
-        </p>
+      <Card className="relative overflow-hidden">
+        <h3 className="mb-2 font-semibold text-ink-900">{t("homework")}</h3>
+        <div className="flex items-center gap-4">
+          <ResponsiveContainer width="45%" height={150}>
+            <PieChart>
+              <Pie
+                data={[
+                  { name: "done", value: homeworkPct },
+                  { name: "rest", value: 100 - homeworkPct },
+                ]}
+                dataKey="value"
+                innerRadius={40}
+                outerRadius={60}
+                startAngle={90}
+                endAngle={-270}
+                paddingAngle={2}
+              >
+                <Cell fill="#22c55e" />
+                <Cell fill="#eceef2" />
+              </Pie>
+            </PieChart>
+          </ResponsiveContainer>
+          <div>
+            <p className="text-4xl font-extrabold text-emerald-600">{homeworkPct}%</p>
+            <p className="mt-1 text-sm text-ink-500">
+              {completed}/{homework.length} {t("homework")}
+            </p>
+          </div>
+        </div>
       </Card>
     </div>
   );
